@@ -1,0 +1,58 @@
+name: PayFlux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: payflux
+          POSTGRES_USER: payflux
+          POSTGRES_PASSWORD: payflux
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U payflux -d payflux"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://payflux:payflux@localhost:5432/payflux
+      REDIS_URL: redis://localhost:6379
+      SIM_WEBHOOK_SECRET: ci-webhook-secret
+      PAYFLUX_DEMO_API_KEY: ci-demo-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @payflux/api db:generate
+      - run: pnpm --filter @payflux/api exec prisma validate
+      - run: pnpm --filter @payflux/api db:deploy
+      - run: pnpm --filter @payflux/api db:seed
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm --filter @payflux/api test:integration
+      - run: pnpm build

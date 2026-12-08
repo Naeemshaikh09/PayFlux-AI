@@ -1,0 +1,352 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MerchantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserRole {
+  MERCHANT
+  OPS
+  FINANCE
+  ADMIN
+  AGENT_SERVICE
+}
+
+enum PaymentIntentState {
+  CREATED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  REQUIRES_REVIEW
+}
+
+enum AttemptState {
+  CREATED
+  SUBMITTED
+  SUCCEEDED
+  DECLINED
+  UNKNOWN
+}
+
+enum LedgerSide {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerAccountType {
+  PROVIDER_RECEIVABLE
+  MERCHANT_PAYABLE
+  CASH_CLEARING
+}
+
+enum OutboxEventType {
+  PAYMENT_CREATED
+  ATTEMPT_SUBMITTED
+  ATTEMPT_UNKNOWN
+  PAYMENT_SUCCEEDED
+  PAYMENT_FAILED
+  LEDGER_POSTED
+}
+
+model Merchant {
+  id               String            @id @default(uuid()) @db.Uuid
+  name             String
+  status           MerchantStatus    @default(ACTIVE)
+  users            User[]
+  intents          PaymentIntent[]
+  idempotencyKeys  IdempotencyKey[]
+  accounts         LedgerAccount[]
+  apiKeys          ApiKey[]
+  incidents        Incident[]
+  reconciliationRuns ReconciliationRun[]
+  proposals        Proposal[]
+  auditEvents      AuditEvent[]
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+  @@map("merchants")
+}
+
+model ApiKey {
+  id         String    @id @default(uuid()) @db.Uuid
+  merchantId String    @map("merchant_id") @db.Uuid
+  keyHash    String    @unique @map("key_hash")
+  label      String
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  merchant   Merchant  @relation(fields: [merchantId], references: [id])
+  @@index([merchantId, revokedAt])
+  @@map("api_keys")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  merchantId   String?   @map("merchant_id") @db.Uuid
+  role         UserRole
+  passwordHash String    @map("password_hash")
+  merchant     Merchant? @relation(fields: [merchantId], references: [id])
+  createdAt    DateTime  @default(now()) @map("created_at")
+  @@index([merchantId, role])
+  @@map("users")
+}
+
+model PaymentIntent {
+  id              String            @id @default(uuid()) @db.Uuid
+  merchantId      String            @map("merchant_id") @db.Uuid
+  amountMinor     BigInt            @map("amount_minor")
+  currency        String            @db.Char(3)
+  method          String
+  state           PaymentIntentState @default(CREATED)
+  version         Int               @default(1)
+  merchant        Merchant          @relation(fields: [merchantId], references: [id])
+  idempotencyKeys IdempotencyKey[]
+  attempts        PaymentAttempt[]
+  decisions       RoutingDecision[]
+  reconciliationCases ReconciliationCase[]
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+  @@index([merchantId, createdAt])
+  @@map("payment_intents")
+}
+
+model IdempotencyKey {
+  id           String         @id @default(uuid()) @db.Uuid
+  merchantId   String         @map("merchant_id") @db.Uuid
+  key          String
+  payloadHash  String         @map("payload_hash")
+  intentId     String         @map("intent_id") @db.Uuid
+  merchant     Merchant       @relation(fields: [merchantId], references: [id])
+  intent       PaymentIntent  @relation(fields: [intentId], references: [id])
+  createdAt    DateTime       @default(now()) @map("created_at")
+  @@unique([merchantId, key])
+  @@map("idempotency_keys")
+}
+
+model Provider {
+  id          String            @id @default(uuid()) @db.Uuid
+  name        String            @unique
+  capabilities Json
+  enabled     Boolean           @default(true)
+  attempts    PaymentAttempt[]
+  decisions   RoutingDecision[]
+  webhooks    WebhookEvent[]
+  reconciliationRuns ReconciliationRun[]
+  incidents   Incident[]
+  createdAt   DateTime          @default(now()) @map("created_at")
+  @@map("providers")
+}
+
+model Incident {
+  id         String    @id @default(uuid()) @db.Uuid
+  merchantId String    @map("merchant_id") @db.Uuid
+  providerId String    @map("provider_id") @db.Uuid
+  severity   String
+  status     String
+  summary    String
+  evidence   Json
+  openedAt   DateTime  @default(now()) @map("opened_at")
+  resolvedAt DateTime? @map("resolved_at")
+  provider   Provider  @relation(fields: [providerId], references: [id])
+  merchant   Merchant  @relation(fields: [merchantId], references: [id])
+  agentRuns  AgentRun[]
+  proposals  Proposal[]
+  @@index([merchantId, providerId, status, openedAt])
+  @@map("incidents")
+}
+
+model AgentRun {
+  id         String   @id @default(uuid()) @db.Uuid
+  incidentId String   @map("incident_id") @db.Uuid
+  status     String
+  model      String
+  evidence   Json
+  result     Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  incident   Incident @relation(fields: [incidentId], references: [id])
+  @@index([incidentId, createdAt])
+  @@map("agent_runs")
+}
+
+model Proposal {
+  id           String    @id @default(uuid()) @db.Uuid
+  merchantId   String    @map("merchant_id") @db.Uuid
+  incidentId   String?   @map("incident_id") @db.Uuid
+  policyVersion Int      @map("policy_version")
+  diff         Json
+  evidenceHash String    @map("evidence_hash")
+  expiresAt    DateTime  @map("expires_at")
+  state        String
+  createdBy    String    @map("created_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  merchant     Merchant  @relation(fields: [merchantId], references: [id])
+  incident     Incident? @relation(fields: [incidentId], references: [id])
+  approval     Approval?
+  @@index([merchantId, state, expiresAt])
+  @@map("proposals")
+}
+
+model Approval {
+  id         String    @id @default(uuid()) @db.Uuid
+  proposalId String    @unique @map("proposal_id") @db.Uuid
+  approverId String    @map("approver_id")
+  approvedAt DateTime  @default(now()) @map("approved_at")
+  consumedAt DateTime? @map("consumed_at")
+  proposal   Proposal  @relation(fields: [proposalId], references: [id])
+  @@map("approvals")
+}
+
+model AuditEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  merchantId String   @map("merchant_id") @db.Uuid
+  actorId    String   @map("actor_id")
+  action     String
+  targetId   String   @map("target_id")
+  traceId    String   @map("trace_id")
+  details    Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  merchant   Merchant @relation(fields: [merchantId], references: [id])
+  @@index([merchantId, action, createdAt])
+  @@map("audit_events")
+}
+
+model PaymentAttempt {
+  id           String         @id @default(uuid()) @db.Uuid
+  intentId     String         @map("intent_id") @db.Uuid
+  providerId   String         @map("provider_id") @db.Uuid
+  providerKey  String         @unique @map("provider_key")
+  providerRef  String?        @map("provider_ref")
+  state        AttemptState   @default(CREATED)
+  version      Int            @default(1)
+  intent       PaymentIntent  @relation(fields: [intentId], references: [id])
+  provider     Provider       @relation(fields: [providerId], references: [id])
+  decisions    RoutingDecision[]
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  @@index([providerId, createdAt])
+  @@map("payment_attempts")
+}
+
+model RoutingPolicy {
+  id        String   @id @default(uuid()) @db.Uuid
+  version   Int      @unique
+  weights   Json
+  createdBy String   @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  @@map("routing_policies")
+}
+
+model RoutingDecision {
+  id              String         @id @default(uuid()) @db.Uuid
+  intentId        String         @map("intent_id") @db.Uuid
+  attemptId       String         @map("attempt_id") @db.Uuid
+  policyVersion   Int            @map("policy_version")
+  metricsSnapshot Json           @map("metrics_snapshot")
+  selectedProvider String        @map("selected_provider") @db.Uuid
+  intent          PaymentIntent  @relation(fields: [intentId], references: [id])
+  attempt         PaymentAttempt @relation(fields: [attemptId], references: [id])
+  provider        Provider       @relation(fields: [selectedProvider], references: [id])
+  createdAt       DateTime       @default(now()) @map("created_at")
+  @@index([intentId, createdAt])
+  @@map("routing_decisions")
+}
+
+model WebhookEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  providerId      String   @map("provider_id") @db.Uuid
+  externalEventId String   @map("external_event_id")
+  payloadHash     String   @map("payload_hash")
+  payload         Json
+  receivedAt      DateTime @default(now()) @map("received_at")
+  provider        Provider @relation(fields: [providerId], references: [id])
+  @@unique([providerId, externalEventId])
+  @@map("webhook_events")
+}
+
+model LedgerAccount {
+  id        String            @id @default(uuid()) @db.Uuid
+  merchantId String           @map("merchant_id") @db.Uuid
+  type      LedgerAccountType
+  currency  String            @db.Char(3)
+  merchant  Merchant          @relation(fields: [merchantId], references: [id])
+  entries   LedgerEntry[]
+  @@unique([merchantId, type, currency])
+  @@map("ledger_accounts")
+}
+
+model Journal {
+  id           String        @id @default(uuid()) @db.Uuid
+  sourceEventId String       @unique @map("source_event_id")
+  currency     String        @db.Char(3)
+  entries      LedgerEntry[]
+  createdAt    DateTime      @default(now()) @map("created_at")
+  @@map("journals")
+}
+
+model LedgerEntry {
+  id        String        @id @default(uuid()) @db.Uuid
+  journalId String        @map("journal_id") @db.Uuid
+  accountId String        @map("account_id") @db.Uuid
+  side      LedgerSide
+  amountMinor BigInt      @map("amount_minor")
+  journal   Journal       @relation(fields: [journalId], references: [id])
+  account   LedgerAccount @relation(fields: [accountId], references: [id])
+  @@map("ledger_entries")
+}
+
+model Outbox {
+  id          String          @id @default(uuid()) @db.Uuid
+  aggregateId String          @map("aggregate_id") @db.Uuid
+  eventType   OutboxEventType @map("event_type")
+  payload     Json
+  attempts    Int             @default(0)
+  availableAt DateTime        @default(now()) @map("available_at")
+  leaseUntil  DateTime?       @map("lease_until")
+  publishedAt DateTime?       @map("published_at")
+  createdAt   DateTime        @default(now()) @map("created_at")
+  @@index([availableAt, publishedAt])
+  @@map("outbox")
+}
+
+model Inbox {
+  consumerName String   @map("consumer_name")
+  eventId      String   @map("event_id") @db.Uuid
+  processedAt  DateTime @default(now()) @map("processed_at")
+  @@id([consumerName, eventId])
+  @@map("inbox")
+}
+
+model ReconciliationRun {
+  id          String   @id @default(uuid()) @db.Uuid
+  merchantId  String   @map("merchant_id") @db.Uuid
+  providerId  String   @map("provider_id") @db.Uuid
+  periodStart DateTime @map("period_start")
+  periodEnd   DateTime @map("period_end")
+  exportHash  String   @map("export_hash")
+  status      String
+  cases       ReconciliationCase[]
+  provider    Provider @relation(fields: [providerId], references: [id])
+  merchant    Merchant @relation(fields: [merchantId], references: [id])
+  createdAt   DateTime @default(now()) @map("created_at")
+  @@unique([merchantId, providerId, periodStart, periodEnd, exportHash])
+  @@map("reconciliation_runs")
+}
+
+model ReconciliationCase {
+  id        String            @id @default(uuid()) @db.Uuid
+  runId     String            @map("run_id") @db.Uuid
+  intentId  String?           @map("intent_id") @db.Uuid
+  type      String
+  status    String
+  evidence  Json
+  run       ReconciliationRun @relation(fields: [runId], references: [id])
+  intent    PaymentIntent?    @relation(fields: [intentId], references: [id])
+  @@index([runId, status])
+  @@map("reconciliation_cases")
+}

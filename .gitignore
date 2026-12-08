@@ -1,0 +1,13 @@
+node_modules/
+.pnpm-store/
+dist/
+.next/
+.turbo/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+coverage/
+*.log
+services/agent/.venv/
+services/agent/__pycache__/
